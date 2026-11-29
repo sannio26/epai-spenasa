@@ -9810,7 +9810,7 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
   var firebaseConfig = {
     apiKey: "AIzaSyCqdY6B3HezYONsCLyL3cDl2q4ugv3GIbU",
     authDomain: "e-paibp.firebaseapp.com",
-    databaseURL: "https://e-paibp-default-rtdb.firebaseio.com",
+    databaseURL: "https://e-paibp-default-rtdb.asia-southeast1.firebasedatabase.app",
     projectId: "e-paibp",
     storageBucket: "e-paibp.firebasestorage.app",
     messagingSenderId: "842531280950",
@@ -9823,6 +9823,7 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
   var badge = null;
   var syncTimer = null;
   var isApplyingRemote = false;
+  var origSetItem = Storage.prototype.setItem;
 
   function ensureBadge() {
     if (badge || !document.body) return;
@@ -9958,58 +9959,85 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
     } catch (e) {}
   }
 
+  /* ===== Sinkron per-item (tidak saling menimpa antar HP) ===== */
+  var COLS = ['journals','assessments','materials','praktis','hotnews','quizzes','quizAttempts','students','portfolios','portfolioSubmissions'];
+  var BASE_KEY = 'epai_fb_base_v2';
+  var gotFirstSnapshot = false;
+  var base = {};
+  try { base = JSON.parse(localStorage.getItem(BASE_KEY) || '{}') || {}; } catch (e) { base = {}; }
+
+  function itemKey(col, x) {
+    if (!x || typeof x !== 'object') return '';
+    if (col === 'journals') return (x.username && x.date) ? safeKey(x.username + '_' + x.date) : '';
+    if (col === 'assessments') return (x.username && x.item) ? safeKey(x.username + '|' + x.item) : '';
+    if (col === 'students') return x.u ? safeKey(x.u) : '';
+    if (col === 'materials') {
+      if (!x.id) x.id = x._mid || ('m_' + Date.now() + '_' + Math.floor(Math.random() * 1e4));
+      return safeKey(x.id);
+    }
+    return x.id ? safeKey(x.id) : '';
+  }
+
+  function stable(v) {
+    if (v === null || v === undefined) return undefined;
+    if (Array.isArray(v)) {
+      var a = v.map(stable).filter(function (z) { return z !== undefined; });
+      return a.length ? '[' + a.join(',') + ']' : undefined;
+    }
+    if (typeof v === 'object') {
+      var parts = Object.keys(v).sort().map(function (k) {
+        var s = stable(v[k]);
+        return s === undefined ? undefined : JSON.stringify(k) + ':' + s;
+      }).filter(function (z) { return z !== undefined; });
+      return parts.length ? '{' + parts.join(',') + '}' : undefined;
+    }
+    return JSON.stringify(v);
+  }
+
+  function prepItem(col, x) { return col === 'students' ? x : cleanObj(x); }
+
+  function localMap(col) {
+    var out = {};
+    (Array.isArray(db[col]) ? db[col] : []).forEach(function (x) {
+      var k = itemKey(col, x);
+      if (k) out[k] = x;
+    });
+    return out;
+  }
+
+  function saveBase() { try { localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch (e) {} }
+
+  /* Bandingkan data HP ini dengan data server terakhir -> hanya yang berubah */
+  function computeChanges() {
+    var changes = {};
+    COLS.forEach(function (col) {
+      var loc = localMap(col);
+      var b = base[col] || {};
+      Object.keys(loc).forEach(function (k) {
+        var obj = prepItem(col, loc[k]);
+        var s = stable(obj) || '';
+        if (b[k] !== s) changes[col + '/' + k] = obj;
+      });
+      // hapus hanya jika daftar lokal tidak kosong (cegah hapus massal tak sengaja)
+      var nLoc = Object.keys(loc).length, nBase = Object.keys(b).length;
+      if (Array.isArray(db[col]) && (nLoc > 0 || nBase <= 1)) {
+        Object.keys(b).forEach(function (k) { if (!(k in loc)) changes[col + '/' + k] = null; });
+      }
+    });
+    var mq = localStorage.getItem('epai_marquee_text') || '';
+    if (mq && mq !== (base.__marquee || '')) changes['marqueeText'] = mq;
+    return changes;
+  }
+
   function pushToFirebase() {
     if (!rtdb || !navigator.onLine || typeof db === 'undefined' || isApplyingRemote) return;
+    if (!gotFirstSnapshot) return; // tunggu data server dulu supaya HP lama tidak menimpa
     normalizeAllDBMedia();
-    var payload = {
-      journals: {},
-      assessments: {},
-      materials: {},
-      praktis: {},
-      hotnews: {},
-      quizzes: {},
-      quizAttempts: {},
-      students: {},
-      portfolios: {},
-      portfolioSubmissions: {},
-      marqueeText: localStorage.getItem('epai_marquee_text') || ''
-    };
-
-    (db.journals || []).forEach(function (j) {
-      if (j && j.username && j.date) payload.journals[safeKey(j.username + '_' + j.date)] = cleanObj(j);
-    });
-    (db.assessments || []).forEach(function (a, idx) {
-      var k = a.id || (a.username + '_' + a.item + '_' + idx);
-      if (a && a.username) payload.assessments[safeKey(k)] = cleanObj(a);
-    });
-    (db.materials || []).forEach(function (m) {
-      var k = m.id || m._mid || ('m_' + m.kelas + '_' + m.semester + '_' + m.chapter);
-      if (m) { m.id = k; payload.materials[safeKey(k)] = cleanObj(m); }
-    });
-    (db.praktis || []).forEach(function (p) {
-      if (p && p.id) payload.praktis[safeKey(p.id)] = cleanObj(p);
-    });
-    (db.hotnews || []).forEach(function (h) {
-      if (h && h.id) payload.hotnews[safeKey(h.id)] = cleanObj(h);
-    });
-    (db.quizzes || []).forEach(function (q) {
-      if (q && q.id) payload.quizzes[safeKey(q.id)] = cleanObj(q);
-    });
-    (db.quizAttempts || []).forEach(function (qa) {
-      if (qa && qa.id) payload.quizAttempts[safeKey(qa.id)] = cleanObj(qa);
-    });
-    (db.students || []).forEach(function (s) {
-      if (s && s.u) payload.students[safeKey(s.u)] = s;
-    });
-    (db.portfolios || []).forEach(function (pt) {
-      if (pt && pt.id) payload.portfolios[safeKey(pt.id)] = cleanObj(pt);
-    });
-    (db.portfolioSubmissions || []).forEach(function (ps) {
-      if (ps && ps.id) payload.portfolioSubmissions[safeKey(ps.id)] = cleanObj(ps);
-    });
-
-    rtdb.ref('epaibp').update(payload).catch(function (err) {
+    var changes = computeChanges();
+    if (!Object.keys(changes).length) return;
+    rtdb.ref('epaibp').update(changes).catch(function (err) {
       console.warn('[Firebase Sync Error]', err);
+      if (typeof showToast === 'function') showToast('Gagal sinkron ke Firebase, akan dicoba lagi', 'error');
     });
   }
 
@@ -10021,35 +10049,50 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
   function listenFirebase() {
     if (!rtdb) return;
     rtdb.ref('epaibp').on('value', function (snap) {
-      var val = snap.val();
       if (typeof db === 'undefined') return;
-      if (!val) { pushToFirebase(); return; }
+      var val = snap.val() || {};
+      // perubahan di HP ini yang belum terkirim (mis. dibuat saat offline)
+      var pending = computeChanges();
 
       isApplyingRemote = true;
       try {
-        var toArr = function (obj) { return obj ? Object.keys(obj).map(function (k) { return obj[k]; }) : []; };
+        var newBase = {};
+        COLS.forEach(function (col) {
+          var remote = val[col] || {};
+          var bcol = {};
+          var arr = [];
+          Object.keys(remote).forEach(function (k) {
+            var it = remote[k];
+            if (!it || typeof it !== 'object') return;
+            bcol[k] = stable(prepItem(col, it)) || '';
+            arr.push(it);
+          });
+          newBase[col] = bcol;
+          // pasang lagi perubahan lokal yang belum terkirim
+          Object.keys(pending).forEach(function (p) {
+            if (p.indexOf(col + '/') !== 0) return;
+            var k = p.slice(col.length + 1);
+            arr = arr.filter(function (it) { return itemKey(col, it) !== k; });
+            if (pending[p] !== null) arr.push(pending[p]);
+          });
+          if (col === 'students' && !arr.length) return; // jangan kosongkan daftar siswa bawaan
+          if (col === 'praktis' && !arr.length && !Object.keys(base.praktis || {}).length) return;
+          if (col === 'materials') arr.sort(function (a, b) {
+            return (Number(a.kelas) - Number(b.kelas)) || (Number(a.semester) - Number(b.semester)) || (Number(a.chapter) - Number(b.chapter));
+          });
+          db[col] = arr;
+        });
+        newBase.__marquee = (typeof val.marqueeText === 'string') ? val.marqueeText : '';
+        base = newBase;
+        saveBase();
+        gotFirstSnapshot = true;
 
-        if (val.journals) db.journals = toArr(val.journals);
-        if (val.assessments) db.assessments = toArr(val.assessments);
-        if (val.materials) db.materials = toArr(val.materials);
-        if (val.praktis) db.praktis = toArr(val.praktis);
-        if (val.hotnews) db.hotnews = toArr(val.hotnews);
-        if (val.quizzes) db.quizzes = toArr(val.quizzes);
-        if (val.quizAttempts) db.quizAttempts = toArr(val.quizAttempts);
-        if (val.portfolios) db.portfolios = toArr(val.portfolios);
-        if (val.portfolioSubmissions) db.portfolioSubmissions = toArr(val.portfolioSubmissions);
-        if (val.students) {
-          var stArr = toArr(val.students);
-          if (stArr.length) {
-            db.students = stArr;
-            if (typeof fillStudentSelect === 'function') fillStudentSelect();
-            if (typeof refreshStudentCounts === 'function') refreshStudentCounts();
-          }
-        }
-        if (typeof val.marqueeText === 'string' && val.marqueeText) {
-          localStorage.setItem('epai_marquee_text', val.marqueeText);
+        if (typeof val.marqueeText === 'string' && val.marqueeText && !pending.marqueeText) {
+          origSetItem.call(localStorage, 'epai_marquee_text', val.marqueeText);
           if (typeof loadMarqueeText === 'function') loadMarqueeText();
         }
+        if (typeof fillStudentSelect === 'function') { try { fillStudentSelect(); } catch (e) {} }
+        if (typeof refreshStudentCounts === 'function') { try { refreshStudentCounts(); } catch (e) {} }
 
         normalizeAllDBMedia();
         persistLocal();
@@ -10057,6 +10100,10 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
       } finally {
         isApplyingRemote = false;
       }
+      if (Object.keys(pending).length) scheduleSync();
+    }, function (err) {
+      console.warn('[Firebase Listen Error]', err);
+      if (badge) { badge.textContent = '● GAGAL BACA FIREBASE - Cek Rules'; badge.style.background = '#b91c1c'; }
     });
   }
 
@@ -10236,7 +10283,7 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
   }
 
   window.epaiFirebaseSync = scheduleSync;
-  var origSetItem = Storage.prototype.setItem;
+  origSetItem = Storage.prototype.setItem;
   Storage.prototype.setItem = function (k, v) {
     origSetItem.call(this, k, v);
     if (k === 'epai_marquee_text' && !isApplyingRemote) scheduleSync();
