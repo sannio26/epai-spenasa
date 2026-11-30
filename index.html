@@ -3433,6 +3433,27 @@ body.role-parent #studentJournal button {
 }
 </style>
 
+
+/* Skeleton gambar materi — langsung keliatan */
+.material-img, .material-img-thumb {
+  background: linear-gradient(90deg, #f0fdfa 25%, #ccfbf1 50%, #f0fdfa 75%);
+  background-size: 200% 100%;
+  animation: imgShimmer 1.4s infinite;
+  min-height: 140px;
+  opacity: 0;
+  transition: opacity .4s ease;
+  border-radius: 14px;
+}
+.material-img.loaded, .material-img-thumb.loaded {
+  opacity: 1;
+  animation: none;
+  background: #f8fafc;
+}
+@keyframes imgShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 </head>
 <body>
 <header>
@@ -9864,7 +9885,9 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
     var u = String(url || '').trim();
     if (!u || u.indexOf('data:image') === 0) return u;
     var id = extractDriveId(u);
-    return id ? ('https://drive.google.com/thumbnail?id=' + id + '&sz=w1000') : u;
+    if (!id) return u;
+    // lh3 lebih cepat + ukuran w800 cukup tajam di HP
+    return 'https://lh3.googleusercontent.com/d/' + id + '=w800';
   }
 
   function normalizeDriveVideo(url) {
@@ -10298,3 +10321,12 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
 })();
 </script>
 
+
+<script>
+document.addEventListener('load', function(e) {
+  if (e.target && e.target.tagName === 'IMG' && 
+      (e.target.classList.contains('material-img') || e.target.classList.contains('material-img-thumb'))) {
+    e.target.classList.add('loaded');
+  }
+}, true);
+</script>
