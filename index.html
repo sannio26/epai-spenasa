@@ -3435,18 +3435,18 @@ body.role-parent #studentJournal button {
 
 
 <style>
-/* Skeleton gambar materi — langsung keliatan */
+/* Skeleton sementara saat gambar loading */
 .material-img, .material-img-thumb {
   background: linear-gradient(90deg, #f0fdfa 25%, #ccfbf1 50%, #f0fdfa 75%);
   background-size: 200% 100%;
   animation: imgShimmer 1.4s infinite;
   min-height: 140px;
-  opacity: 0;
-  transition: opacity .4s ease;
   border-radius: 14px;
+  display: block;
+  max-width: 100%;
+  height: auto;
 }
 .material-img.loaded, .material-img-thumb.loaded {
-  opacity: 1;
   animation: none;
   background: #f8fafc;
 }
@@ -10324,10 +10324,18 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
 
 
 <script>
-document.addEventListener('load', function(e) {
-  if (e.target && e.target.tagName === 'IMG' && 
-      (e.target.classList.contains('material-img') || e.target.classList.contains('material-img-thumb'))) {
-    e.target.classList.add('loaded');
+function markImgLoaded(img) {
+  if (img && (img.classList.contains('material-img') || img.classList.contains('material-img-thumb'))) {
+    img.classList.add('loaded');
   }
+}
+document.addEventListener('load', function(e) {
+  if (e.target && e.target.tagName === 'IMG') markImgLoaded(e.target);
 }, true);
+// Handle images that are already complete
+setTimeout(function() {
+  document.querySelectorAll('img.material-img, img.material-img-thumb').forEach(function(img) {
+    if (img.complete) markImgLoaded(img);
+  });
+}, 300);
 </script>
