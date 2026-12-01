@@ -7780,7 +7780,14 @@ function driveToDirectImage(url) {
   var id = extractDriveId(url);
   if (!id) return url; // bukan link Drive, pakai apa adanya
   // Format yang biasanya bisa langsung di <img src>
-  return 'https://drive.google.com/uc?export=view&id=' + id;
+  return 'https://drive.google.com/thumbnail?id=' + id + '&sz=w1000';
+}
+function driveImgCandidates(src) {
+  var id = extractDriveId(src);
+  if (!id) return [src];
+  return ['https://drive.google.com/thumbnail?id=' + id + '&sz=w1000',
+          'https://lh3.googleusercontent.com/d/' + id + '=w1000',
+          'https://drive.google.com/thumbnail?id=' + id + '&sz=w800&r=' + Date.now()];
 }
 function isDriveLink(url) {
   return !!extractDriveId(url);
@@ -7790,14 +7797,32 @@ function openImgLightbox(src) {
   var box = document.getElementById('imgLightbox');
   var img = document.getElementById('imgLightboxImg');
   if (!box || !img || !src) return;
-  img.src = src;
+  var list = driveImgCandidates(src);
+  var i = 0;
+  var msg = document.getElementById('imgLightboxMsg');
+  if (!msg) {
+    msg = document.createElement('div');
+    msg.id = 'imgLightboxMsg';
+    msg.style.cssText = 'position:absolute;left:0;right:0;top:50%;text-align:center;color:#fff;font-size:15px;pointer-events:none';
+    box.appendChild(msg);
+  }
+  msg.textContent = 'Memuat foto…';
+  img.style.opacity = '0';
+  img.onload = function () { msg.textContent = ''; img.style.opacity = '1'; };
+  img.onerror = function () {
+    i++;
+    if (i < list.length) { img.src = list[i]; }
+    else { msg.textContent = 'Foto gagal dimuat. Cek sinyal atau pastikan foto di Drive dibagikan "Siapa saja yang memiliki link".'; }
+  };
+  img.src = list[0];
   box.classList.add('open');
   document.body.style.overflow = 'hidden';
 }
 function closeImgLightbox() {
   var box = document.getElementById('imgLightbox');
   var img = document.getElementById('imgLightboxImg');
-  if (img) img.src = '';
+  if (img) { img.onload = null; img.onerror = null; img.removeAttribute('src'); }
+  var msg = document.getElementById('imgLightboxMsg'); if (msg) msg.textContent = '';
   if (box) box.classList.remove('open');
   document.body.style.overflow = '';
 }
@@ -9887,8 +9912,7 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
     if (!u || u.indexOf('data:image') === 0) return u;
     var id = extractDriveId(u);
     if (!id) return u;
-    // lh3 lebih cepat + ukuran w800 cukup tajam di HP
-    return 'https://lh3.googleusercontent.com/d/' + id + '=w800';
+    return 'https://drive.google.com/thumbnail?id=' + id + '&sz=w1000';
   }
 
   function normalizeDriveVideo(url) {
@@ -9930,11 +9954,12 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
         img.dataset.epaiErrBound = '1';
         img.addEventListener('error', function () {
           var curId = extractDriveId(img.src);
-          if (curId && !img.dataset.triedFallback) {
-            img.dataset.triedFallback = '1';
-            img.src = 'https://lh3.googleusercontent.com/d/' + curId;
-          } else {
-            img.style.display = 'none';
+          var n = Number(img.dataset.tries || 0) + 1;
+          img.dataset.tries = String(n);
+          if (curId && n === 1) {
+            img.src = 'https://lh3.googleusercontent.com/d/' + curId + '=w1000';
+          } else if (curId && n === 2) {
+            img.src = 'https://drive.google.com/thumbnail?id=' + curId + '&sz=w800&r=' + Date.now();
           }
         });
       }
