@@ -9935,6 +9935,11 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
 
   function normalizeAllDBMedia() {
     if (typeof db === 'undefined') return;
+    if (materialDeletions && Array.isArray(db.materials)) {
+      db.materials = db.materials.filter(function (m) {
+        return !isMaterialDeleted(m, itemKey('materials', m));
+      });
+    }
     ['materials', 'hotnews', 'praktis', 'portfolios', 'portfolioSubmissions'].forEach(function (key) {
       if (Array.isArray(db[key])) {
         db[key].forEach(normalizeItemMedia);
@@ -10014,6 +10019,20 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
   var gotFirstSnapshot = false;
   var base = {};
   try { base = JSON.parse(localStorage.getItem(BASE_KEY) || '{}') || {}; } catch (e) { base = {}; }
+  // Penanda hapus tidak dibuang setelah sinkron: cache HP lama tidak boleh menghidupkan materi lagi.
+  var DELETE_KEY = 'epai_fb_material_deletions_v1';
+  var materialDeletions = {};
+  var remoteMaterialDeletions = {};
+  try { materialDeletions = JSON.parse(localStorage.getItem(DELETE_KEY) || '{}') || {}; } catch (e) {}
+
+  function saveMaterialDeletions() {
+    origSetItem.call(localStorage, DELETE_KEY, JSON.stringify(materialDeletions));
+  }
+
+  function isMaterialDeleted(item, key) {
+    return !!(materialDeletions[key] || (item &&
+      (materialDeletions[safeKey(item.id)] || materialDeletions[safeKey(item._mid)])));
+  }
 
   function itemKey(col, x) {
     if (!x || typeof x !== 'object') return '';
@@ -10049,7 +10068,7 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
     var out = {};
     (Array.isArray(db[col]) ? db[col] : []).forEach(function (x) {
       var k = itemKey(col, x);
-      if (k) out[k] = x;
+      if (k && !(col === 'materials' && isMaterialDeleted(x, k))) out[k] = x;
     });
     return out;
   }
@@ -10073,20 +10092,34 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
         Object.keys(b).forEach(function (k) { if (!(k in loc)) changes[col + '/' + k] = null; });
       }
     });
+    Object.keys(materialDeletions).forEach(function (k) {
+      if (!remoteMaterialDeletions[k]) {
+        changes['materialDeletions/' + k] = materialDeletions[k];
+        changes['materials/' + k] = null;
+      } else if ((base.materials || {})[k]) {
+        // Bersihkan juga data terhapus yang dikirim ulang oleh HP dengan versi lama.
+        changes['materials/' + k] = null;
+      }
+    });
     var mq = localStorage.getItem('epai_marquee_text') || '';
     if (mq && mq !== (base.__marquee || '')) changes['marqueeText'] = mq;
     return changes;
   }
 
   function pushToFirebase() {
-    if (!rtdb || !navigator.onLine || typeof db === 'undefined' || isApplyingRemote) return;
-    if (!gotFirstSnapshot) return; // tunggu data server dulu supaya HP lama tidak menimpa
+    if (!rtdb || !navigator.onLine || typeof db === 'undefined' || isApplyingRemote) return Promise.resolve(false);
+    if (!gotFirstSnapshot) return Promise.resolve(false); // tunggu data server dulu supaya HP lama tidak menimpa
     normalizeAllDBMedia();
     var changes = computeChanges();
-    if (!Object.keys(changes).length) return;
-    rtdb.ref('epaibp').update(changes).catch(function (err) {
+    if (!Object.keys(changes).length) return Promise.resolve(true);
+    return rtdb.ref('epaibp').update(changes).then(function () {
+      return true;
+    }).catch(function (err) {
       console.warn('[Firebase Sync Error]', err);
       if (typeof showToast === 'function') showToast('Gagal sinkron ke Firebase, akan dicoba lagi', 'error');
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(pushToFirebase, 15000);
+      return false;
     });
   }
 
@@ -10100,6 +10133,13 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
     rtdb.ref('epaibp').on('value', function (snap) {
       if (typeof db === 'undefined') return;
       var val = snap.val() || {};
+      remoteMaterialDeletions = val.materialDeletions || {};
+      Object.keys(remoteMaterialDeletions).forEach(function (k) {
+        materialDeletions[k] = remoteMaterialDeletions[k];
+      });
+      try { saveMaterialDeletions(); } catch (e) {
+        console.warn('[Firebase] Penanda hapus belum tersimpan di HP', e);
+      }
       // perubahan di HP ini yang belum terkirim (mis. dibuat saat offline)
       var pending = computeChanges();
 
@@ -10114,6 +10154,7 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
             var it = remote[k];
             if (!it || typeof it !== 'object') return;
             bcol[k] = stable(prepItem(col, it)) || '';
+            if (col === 'materials' && isMaterialDeleted(it, k)) return;
             arr.push(it);
           });
           newBase[col] = bcol;
@@ -10122,7 +10163,7 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
             if (p.indexOf(col + '/') !== 0) return;
             var k = p.slice(col.length + 1);
             arr = arr.filter(function (it) { return itemKey(col, it) !== k; });
-            if (pending[p] !== null) arr.push(pending[p]);
+            if (pending[p] !== null && !(col === 'materials' && isMaterialDeleted(pending[p], k))) arr.push(pending[p]);
           });
           if (col === 'students' && !arr.length) return; // jangan kosongkan daftar siswa bawaan
           if (col === 'praktis' && !arr.length && !Object.keys(base.praktis || {}).length) return;
@@ -10164,17 +10205,41 @@ window.bersihDobek = function(){}; // matikan patch lama yang bikin dobel
     scheduleSync();
   };
 
-  window.deleteMaterialById = function (mid) {
+  window.deleteMaterialById = async function (mid) {
+    if (mid === undefined || mid === null || !String(mid)) return;
     if (!confirm('Hapus materi ini?')) return;
-    db.materials = (db.materials || []).filter(function (m) {
-      return !(m && (String(m.id) === String(mid) || String(m._mid) === String(mid)));
+    var keys = [safeKey(mid)];
+    (db.materials || []).forEach(function (m) {
+      if (m && (String(m.id) === String(mid) || String(m._mid) === String(mid))) {
+        if (m.id) keys.push(safeKey(m.id));
+        if (m._mid) keys.push(safeKey(m._mid));
+      }
     });
+    var previousDeletions = Object.assign({}, materialDeletions);
+    keys.forEach(function (k) { materialDeletions[k] = materialDeletions[k] || Date.now(); });
+    try { saveMaterialDeletions(); } catch (e) {
+      materialDeletions = previousDeletions;
+      if (typeof showToast === 'function') showToast('Belum dihapus: memori HP penuh. Kosongkan ruang lalu coba lagi.', 'error');
+      return;
+    }
+    db.materials = (db.materials || []).filter(function (m) {
+      return !isMaterialDeleted(m, itemKey('materials', m));
+    });
+    window.db = db;
+    if (keys.indexOf(safeKey(window.editingMid)) >= 0) {
+      if (typeof resetMaterialForm === 'function') resetMaterialForm();
+    }
     if (typeof origSaveDB === 'function') origSaveDB();
-    if (rtdb && mid) rtdb.ref('epaibp/materials/' + safeKey(mid)).remove();
+    persistLocal();
     renderUI();
-    if (typeof showToast === 'function') showToast('Materi dihapus', 'success');
+    var synced = await pushToFirebase();
+    if (typeof showToast === 'function') {
+      showToast(synced ? 'Materi dihapus dan tersinkron' : 'Hapus tersimpan di HP; menunggu sinkron. Jangan bersihkan data browser.', synced ? 'success' : 'info');
+    }
+    if (!synced) scheduleSync();
   };
   window.deleteMaterialByKey = function (a, b, c, mid) { return window.deleteMaterialById(mid); };
+  window.deleteMaterial = function (mid) { return window.deleteMaterialById(mid); };
 
   window.deletePraktis = function (id) {
     if (!confirm('Hapus item ini?')) return;
